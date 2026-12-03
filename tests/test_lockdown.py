@@ -445,3 +445,28 @@ def test_env_format_in_json_unquoted(capsys, tmp_path):
     assert code == 0
     assert data["lockdown"]["format"] == "env"
     assert data["lockdown"]["settings"] == "UV_NO_BUILD=1\nUV_NO_BINARY_PACKAGE=gitdep sdistonly\n"
+
+
+def test_a_plan_that_allows_every_build_reads_no_gap_wheel_list(capsys, fake_pypi, gap_wheels, tmp_path):
+    """#930: lockdown turns --fix on itself, so it must not look up, or name, a flag the user never passed."""
+    lock = _uv_project(tmp_path, _app("sdistonly"), _pkg("sdistonly", "1.0"))
+    code, out, err = run(capsys, "lockdown", lock, *LINUX_WIN)
+    assert code == 0
+    assert _settings(out) == 'no-build = true\nno-binary-package = ["sdistonly"]'
+    # Every build is allowed by name, so no wheel could change the plan: the list is never read, and nothing says so.
+    assert gap_wheels.calls == 0
+    assert "--fix" not in err
+
+
+def test_a_package_with_a_wheel_only_somewhere_asks_the_gap_wheel_list_as_lockdown(
+    capsys, fake_pypi, gap_wheels, monkeypatch, tmp_path
+):
+    """The one package the settings can't allow exactly still gets its gap wheel answer, worded for lockdown."""
+    _halfwheel(monkeypatch)  # 1.0: a Linux wheel only, so it builds on win-arm64 and splits
+    reqs = tmp_path / "requirements.txt"
+    reqs.write_text("halfwheel==1.0\n", encoding="utf-8")
+    code, out, err = run(capsys, "lockdown", str(reqs), "-p", "3.14t", "-t", "linux-x86_64,win-arm64")
+    assert code == 1
+    assert gap_wheels.calls == 1
+    assert "wheelgap: note: lockdown: no wheel on the gap wheel list fetched at " in err
+    assert "--fix" not in err
