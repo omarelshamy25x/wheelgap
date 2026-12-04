@@ -2116,7 +2116,6 @@ def gap_wheel_fills(
     quiet: bool,
     *,
     asked_by: str = "--fix",
-    only: frozenset[str] | None = None,
     read_cache: bool = True,
     write_cache: bool = True,
 ) -> list[gapwheels.Fill]:
@@ -2128,8 +2127,9 @@ def gap_wheel_fills(
     it wasn't read, couldn't be (or couldn't be refreshed), or that nothing on the list fetched at a given time fits.
 
     `asked_by`: who turned the lookup on, so the notes name it: "--fix", or "lockdown", which turns --fix on itself
-    (#930). `only`: the package keys to look up, for a caller that wants the answer for some gaps and not others;
-    lockdown passes the packages its settings can't allow exactly, and none at all when every build is allowed."""
+    (#930). Under lockdown, "nothing on the list fits" isn't printed: its plan already gives each package's way out,
+    and the note would be the first thing a user sees about a flag they never passed. The answer itself is the same,
+    so lockdown's --json still has every package's gap wheel fix."""
     other = origin.other_index(index_url)
     if other is not None:
         if not quiet:
@@ -2148,9 +2148,6 @@ def gap_wheel_fills(
                 )
         return []
     candidates, wanted, source_of, private = gap_wheel_candidates(gaps, targets, sources, index_url)
-    if only is not None:
-        candidates = [r for r in candidates if r.package.key in only]
-        wanted = [r for r in wanted if r.package.key in only]
     # Only those the origin rule turned away: a --no-binary package wouldn't use a wheel anyway.
     unchecked = [
         r.package.name
@@ -2176,7 +2173,7 @@ def gap_wheel_fills(
                 if fills:
                     return fills
                 if saved_time is not None and cache._now() - saved_time < cache.GAP_WHEELS_RECHECK_AGE:
-                    if not quiet:
+                    if not quiet and asked_by == "--fix":
                         time_str = datetime.datetime.fromtimestamp(saved_time, datetime.UTC).strftime("%H:%M UTC")
                         print(
                             f"wheelgap: note: {asked_by}: no wheel on the gap wheel list fetched at {time_str} "
@@ -2203,7 +2200,7 @@ def gap_wheel_fills(
             )
             return []
         fills = gapwheels.fillable(wanted, targets, source_of, live_wheels, private, index_url)
-        if not fills and not quiet:
+        if not fills and not quiet and asked_by == "--fix":
             time_str = datetime.datetime.fromtimestamp(cache._now(), datetime.UTC).strftime("%H:%M UTC")
             print(
                 f"wheelgap: note: {asked_by}: no wheel on the gap wheel list fetched at {time_str} fills these gaps",
@@ -3412,35 +3409,22 @@ def _main(argv: list[str], project: Path | None = None) -> int:
     # --lockdown turns --fix on by itself (the way out for a package no setting can allow exactly), so the notes
     # below and in gap_wheel_fills name whoever asked, not a flag the user never passed (#930).
     asked_by = "lockdown" if args.lockdown else "--fix"
-    lockdown_plan: lockdown.Plan | None = None
-    if args.lockdown:
-        try:
-            lockdown_plan = lockdown.plan(sources[0], installed_rows, targets)
-        except SourceError as e:
-            print(f"wheelgap: error: {e}", file=sys.stderr)
-            return input_error_json(e) if args.json else 2
     # None: not asked for. Like --suggest, it never changes a status or the exit code.
-    fills = None
-    if args.fix:
-        # lockdown reads the gap wheel list only for the packages its settings can't allow exactly, the ones it words
-        # a way out for: every other build is allowed by name, so a wheel for it would change nothing.
-        only = None if lockdown_plan is None else frozenset(canonicalize_name(b.name) for b in lockdown_plan.split)
-        fills = (
-            gap_wheel_fills(
-                gaps,
-                targets,
-                sources,
-                index_url,
-                index_how,
-                quiet,
-                asked_by=asked_by,
-                only=only,
-                read_cache=not (args.no_cache or args.online),
-                write_cache=not args.no_cache,
-            )
-            if only is None or only
-            else []
+    fills = (
+        gap_wheel_fills(
+            gaps,
+            targets,
+            sources,
+            index_url,
+            index_how,
+            quiet,
+            asked_by=asked_by,
+            read_cache=not (args.no_cache or args.online),
+            write_cache=not args.no_cache,
         )
+        if args.fix
+        else None
+    )
     # --fix: each gap cell's way out, an upgrade first (the releases --suggest looks up, looked up once for both).
     fix_cells: list[fix.Cell] | None = None
     if args.fix:
@@ -3601,8 +3585,13 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             )
             write_command(command, sys.stderr if args.json or args.markdown else sys.stdout)
 
+    lockdown_plan: lockdown.Plan | None = None
     if args.lockdown:
-        assert lockdown_plan is not None  # computed above, before the gap wheel lookup
+        try:
+            lockdown_plan = lockdown.plan(sources[0], installed_rows, targets)
+        except SourceError as e:
+            print(f"wheelgap: error: {e}", file=sys.stderr)
+            return input_error_json(e) if args.json else 2
         # Whether the settings cover every build, not whether the input has gaps: that's the plain check's job.
         code = 0 if lockdown_plan.complete or args.exit_zero else 1
     if args.lockdown and not args.json:

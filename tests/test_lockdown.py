@@ -447,26 +447,39 @@ def test_env_format_in_json_unquoted(capsys, tmp_path):
     assert data["lockdown"]["settings"] == "UV_NO_BUILD=1\nUV_NO_BINARY_PACKAGE=gitdep sdistonly\n"
 
 
-def test_a_plan_that_allows_every_build_reads_no_gap_wheel_list(capsys, fake_pypi, gap_wheels, tmp_path):
-    """#930: lockdown turns --fix on itself, so it must not look up, or name, a flag the user never passed."""
+def test_lockdown_notes_never_name_fix(capsys, fake_pypi, gap_wheels, tmp_path):
+    """#930: lockdown turns --fix on itself, so its notes mustn't name a flag the user never passed, and "nothing on
+    the gap wheel list fits" isn't printed: the plan already gives each package's way out."""
     lock = _uv_project(tmp_path, _app("sdistonly"), _pkg("sdistonly", "1.0"))
     code, out, err = run(capsys, "lockdown", lock, *LINUX_WIN)
     assert code == 0
     assert _settings(out) == 'no-build = true\nno-binary-package = ["sdistonly"]'
-    # Every build is allowed by name, so no wheel could change the plan: the list is never read, and nothing says so.
-    assert gap_wheels.calls == 0
     assert "--fix" not in err
+    assert "gap wheel list" not in err
 
 
-def test_a_package_with_a_wheel_only_somewhere_asks_the_gap_wheel_list_as_lockdown(
-    capsys, fake_pypi, gap_wheels, monkeypatch, tmp_path
-):
-    """The one package the settings can't allow exactly still gets its gap wheel answer, worded for lockdown."""
+def test_a_split_package_without_a_gap_wheel_gets_no_list_note(capsys, fake_pypi, gap_wheels, monkeypatch, tmp_path):
     _halfwheel(monkeypatch)  # 1.0: a Linux wheel only, so it builds on win-arm64 and splits
     reqs = tmp_path / "requirements.txt"
     reqs.write_text("halfwheel==1.0\n", encoding="utf-8")
     code, out, err = run(capsys, "lockdown", str(reqs), "-p", "3.14t", "-t", "linux-x86_64,win-arm64")
     assert code == 1
-    assert gap_wheels.calls == 1
-    assert "wheelgap: note: lockdown: no wheel on the gap wheel list fetched at " in err
+    assert gap_wheels.calls == 1  # still looked up: a gap wheel would be its way out
+    assert "--fix" not in err
+    assert "no wheel on the gap wheel list" not in err
+
+
+def test_lockdown_json_keeps_the_gap_wheel_fix_of_an_allowed_package(
+    capsys, fake_pypi, gap_wheels, monkeypatch, tmp_path
+):
+    """Every gap is still looked up under lockdown: --json's fix for a package the settings allow to build keeps the
+    gap wheel that fills it, as it did before #930 quieted the notes."""
+    monkeypatch.setitem(FAKE_INDEX, "sdistonly", {"1.0": ["sdistonly-1.0.tar.gz"]})  # no newer release to upgrade to
+    gap_wheels.add("sdistonly", "1.0", "sdistonly-1.0-cp313-cp313-win_amd64.whl")
+    lock = _uv_project(tmp_path, _app("sdistonly"), _pkg("sdistonly", "1.0"))
+    code, out, err = run(capsys, "lockdown", lock, *LINUX_WIN, "--json")
+    data = json.loads(out)
+    (row,) = [p for p in data["packages"] if p["name"] == "sdistonly"]
+    assert row["fix"]["win-amd64"]["kind"] == "gap_wheel"
+    assert data["fix_summary"]["gap_wheel"] == 1
     assert "--fix" not in err
